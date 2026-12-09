@@ -1,16 +1,16 @@
-# token-diet (v1.1.0)
+# token-diet (v1.2.0)
 
-Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Cursor. Reduces input and output token consumption by 2x-3x while limiting context rot from full-file dumps, noisy command logs, and repetitive retry loops.
+Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Cursor. Reduces input and output token consumption by 2x-3x while limiting context rot from full-file dumps, noisy diffs, unbounded grep output, verbose test logs, and repetitive retry loops.
 
 ## How It Cuts Token Usage
 
 1. **Map before reading (`scripts/repo_map.py`)**: Replaces exploratory multi-file reads with a single architectural index containing relative paths, line counts, and top-level symbol locations (or `--changed` for active git diffs).
-2. **Surgical symbol slicing (`scripts/slice.py`)**: Extracts one exact function, class, method, interface, component, or line range instead of loading whole files >150 lines.
-3. **Batched tool turns**: Groups independent reads and searches into parallel calls so conversation history is not re-sent per file.
-4. **3-line edit plans & minimal diffs**: Requires a short plan (`Files`, `Change`, `Verify`) before non-trivial edits and patches only changed lines instead of rewriting whole files.
-5. **Quiet execution, no post-edit re-reads (`scripts/run_quiet.py`)**: Compresses passing test, build, and lint runs to one line, trims failing runs to the relevant tail with ANSI noise removed, and avoids re-reading edited files just to double check.
-6. **2-attempt loop breaker**: Stops after two failed attempts on the same error and surfaces a 3-line root hypothesis instead of burning tokens on blind retries.
-7. **Terse output & compact skill footprint**: Skips redundant comments, tool narration, and unchanged code recaps; `SKILL.md` stays under 50 lines.
+2. **Noise-free search & surgical slices (`scripts/grep_slim.py`, `scripts/slice.py`)**: Caps regex matches per file and total, then extracts one exact function, class, method, interface, component, or line range instead of dumping whole files >150 lines.
+3. **Slim diffs (`scripts/diff_slim.py`)**: Strips lockfiles, binaries, minified assets, and `.dietignore` paths from git diffs while truncating oversized single-file diffs to a 1-line summary.
+4. **Quiet execution, no post-edit re-reads (`scripts/run_quiet.py`)**: Compresses passing test, build, and lint runs to one line, trims failing runs to the relevant tail with ANSI noise removed, and avoids re-reading edited files just to double check.
+5. **Token budgeting (`scripts/budget.py`)**: Estimates tokens (~4 chars/token) for files, directories, or piped stdin before loading heavy files into context.
+6. **Batched turns, 3-line plans, minimal diffs, 2-attempt loop breaker**: Prevents wasted turns, full-file rewrites, and blind retry loops.
+7. **Compact skill footprint**: `SKILL.md` stays strictly under 50 lines.
 
 ## Real-World Benchmark
 
@@ -77,40 +77,40 @@ Both PowerShell flags (`-Target`, `-Scope`, `-ProjectDir`, `-DryRun`, `-Uninstal
 
 ## Slash Commands
 
-- `/lean [task]` -- Enforces strict `token-diet` rules (`repo_map.py`, `slice.py`, `run_quiet.py`, 3-line plan, minimal diffs, 2-attempt loop breaker) for the current task.
+- `/lean [task]` -- Enforces strict `token-diet` rules (`repo_map.py`, `grep_slim.py`, `slice.py`, `diff_slim.py`, `run_quiet.py`, 3-line plan, minimal diffs, 2-attempt loop breaker) for the current task.
 - `/map [path]` -- Runs `scripts/repo_map.py --stats` on `[path]` (default `.`) and outputs the compact map.
 - `/handoff [focus]` -- Produces a <=15-line handoff summary (`Goal`, `Completed`, `Modified Files`, `Open Issue`, `Exact Next Step`) for starting a fresh chat with minimal context.
 
+## `.dietignore`
+
+Drop a `.dietignore` file in your repository root (or target directory) using gitignore-style glob patterns (`#` comments and blank lines ignored). It is automatically applied by `repo_map.py`, `diff_slim.py`, `grep_slim.py`, and `budget.py`.
+
+See [.dietignore.example](.dietignore.example):
+
+```gitignore
+migrations/
+fixtures/
+*.generated.*
+*.min.*
+```
+
+All scripts also auto-ignore `.git`, `node_modules`, `.next`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `target`, `vendor`, lockfiles, binary/asset files, and secret env files (`.env`, `.env.local`, `.env.production`, `.env.development`, `.env.*`, while preserving `.env.example` and `.env.template`).
+
 ## CLI Usage
 
-### `scripts/repo_map.py`
+### 1. `scripts/repo_map.py`
 
-Generates a dense symbol map of a repository while skipping `.git`, `node_modules`, `.next`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `target`, `vendor`, lockfiles, binary/asset files, and secret env files (`.env`, `.env.local`, `.env.production`, `.env.development`, `.env.*`, while preserving `.env.example` and `.env.template`).
-
-Supports AST extraction for Python (`.py`) and regex extraction for JS/TS/JSX/TSX (`.js`, `.ts`, `.jsx`, `.tsx`), Go (`.go`), and Rust (`.rs`).
+Generates a dense symbol map of a repository (Python AST; JS/TS/JSX/TSX, Go, and Rust regex).
 
 ```bash
 python scripts/repo_map.py [path] [--changed] [--max-files 120] [--max-symbols 12] [--ext .ts,.tsx,.py] [--stats]
 ```
 
-Use `--changed` to map only git-modified and untracked files (prints `# no changed files` and exits `0` when working tree is clean):
+Use `--changed` to map only git-modified and untracked files (prints `# no changed files` and exits `0` when clean).
 
-```bash
-python scripts/repo_map.py --changed --stats
-```
+### 2. `scripts/slice.py`
 
-Example output:
-
-```text
-src/auth/service.py (184L)
-L12 class AuthService: login, logout, refresh
-L98 def verify_jwt
-# stats: 1/1 files | map ~24 tok vs raw ~1480 tok (61.7x smaller, 98.4% saved) | 0.01s
-```
-
-### `scripts/slice.py`
-
-Extracts a single symbol definition or exact line range with `L<n>:` prefixes. Uses stdlib `ast` for Python (including decorators and `Class.method` lookup) and balanced-brace tracking for JS/TS/JSX/TSX, Go, and Rust. On a missing symbol, prints up to 10 top-level symbols in that file and exits `1`.
+Extracts a single symbol definition or exact line range with `L<n>:` prefixes. Uses stdlib `ast` for Python (including decorators and `Class.method`) and balanced-brace tracking for JS/TS/JSX/TSX, Go, and Rust.
 
 ```bash
 python scripts/slice.py src/auth/service.py AuthService
@@ -119,39 +119,44 @@ python scripts/slice.py web/App.tsx App
 python scripts/slice.py src/auth/service.py 40-85
 ```
 
-Example output:
+### 3. `scripts/diff_slim.py`
 
-```text
-L26: def verify_jwt(token: str) -> bool:
-L27:     return len(token) > 10
+Produces a compact unified diff (`-U1` default), skipping lockfiles, binaries, minified assets, and `.dietignore` matches. Any single file exceeding `--max-file-lines` collapses to `<file>: +X/-Y lines (truncated; use slice.py to inspect)`.
+
+```bash
+python scripts/diff_slim.py [path] [--staged] [--ref HEAD] [--context 1] [--max-file-lines 80] [--stats]
 ```
 
-### `scripts/run_quiet.py`
+### 4. `scripts/grep_slim.py`
 
-Wraps shell commands so successful runs emit one line and failing runs emit a cleaned, bounded tail while preserving the exact exit code.
+Pure-Python regex search (no external `rg` required) with per-file and total caps, 120-char line trimming, auto-ignores, and `.dietignore` filtering.
+
+```bash
+python scripts/grep_slim.py <pattern> [path] [--max-per-file 5] [--max-total 40] [--ignore-case] [--ext .py,.ts]
+```
+
+### 5. `scripts/budget.py`
+
+Estimates token counts (~4 chars/token) for a single file (flags `> 2000 tok` with `heavy — use slice.py`), a directory (total + top `--top` heaviest files), or piped stdin (`-`).
+
+```bash
+python scripts/budget.py src/auth/service.py
+python scripts/budget.py . --top 10
+python scripts/repo_map.py . | python scripts/budget.py -
+```
+
+### 6. `scripts/run_quiet.py`
+
+Wraps shell commands so passing runs emit one line (`OK (exit 0, <N> lines suppressed, <X.X>s)`) and failing runs emit an ANSI-stripped, bounded tail while returning the exact exit code.
 
 ```bash
 python scripts/run_quiet.py [--tail 35] -- pytest -q
-python scripts/run_quiet.py --tail 25 -- npm run build
 python scripts/run_quiet.py "go test ./..."
-```
-
-Output on exit `0`:
-
-```text
-OK (exit 0, 214 lines suppressed, 1.4s)
-```
-
-Output on non-zero exit:
-
-```text
-FAIL (exit 1, showing last 18/214 lines, 1.6s)
-...
 ```
 
 ## Packaging
 
-Build a clean release archive at `..\token-diet-v1.1.0.zip` (excluding `__pycache__`, `*.pyc`, `.git`, `.DS_Store`, and `*.zip`):
+Build a clean release archive at `..\token-diet-v1.2.0.zip` (excluding `__pycache__`, `*.pyc`, `.git`, `.DS_Store`, and `*.zip`):
 
 ```powershell
 .\pack.ps1

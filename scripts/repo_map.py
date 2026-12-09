@@ -5,93 +5,29 @@ from __future__ import annotations
 
 import argparse
 import ast
-import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-IGNORED_DIRS = {
-    ".git",
-    ".hg",
-    ".svn",
-    "node_modules",
-    ".next",
-    ".nuxt",
-    ".output",
-    "dist",
-    "build",
-    "out",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "env",
-    "target",
-    "vendor",
-    "bower_components",
-    "coverage",
-    ".cache",
-    ".turbo",
-    ".parcel-cache",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".tox",
-    ".eggs",
-    ".idea",
-    ".vscode",
-}
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-IGNORED_FILENAMES = {
-    "package-lock.json",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-    "bun.lock",
-    "bun.lockb",
-    "cargo.lock",
-    "poetry.lock",
-    "pipfile.lock",
-    "uv.lock",
-    "gemfile.lock",
-    "composer.lock",
-    "go.sum",
-    "flake.lock",
-    "pubspec.lock",
-    "packages.lock.json",
-    "podfile.lock",
-    "shrinkwrap.yaml",
-    "npm-shrinkwrap.json",
-    ".ds_store",
-    "thumbs.db",
-}
-
-ALLOWED_ENV_FILES = {
-    ".env.example",
-    ".env.template",
-}
-
-IGNORED_EXTS = {
-    # Images
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".bmp",
-    ".tif", ".tiff", ".avif", ".psd", ".ai", ".eps",
-    # Fonts
-    ".woff", ".woff2", ".ttf", ".otf", ".eot",
-    # Audio / Video
-    ".mp3", ".mp4", ".wav", ".ogg", ".webm", ".mov", ".avi", ".flac", ".m4a",
-    # Archives / Binaries / Compiled
-    ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
-    ".pdf", ".exe", ".dll", ".so", ".dylib", ".bin", ".dat",
-    ".class", ".jar", ".war", ".ear", ".pyc", ".pyo", ".pyd",
-    ".wasm", ".o", ".a", ".lib", ".obj", ".pdb", ".ilk",
-    ".db", ".sqlite", ".sqlite3", ".parquet", ".arrow",
-    ".map",
-}
-
-IGNORED_SUFFIXES = (".min.js", ".min.css", ".bundle.js", ".d.ts.map")
+from _diet_common import (  # noqa: E402
+    DietIgnore,
+    estimate_tokens,
+    find_git_root,
+    is_ignored_dir,
+    is_ignored_file,
+    iter_repo_files,
+    load_dietignore,
+    parse_exts,
+    read_text_file,
+)
 
 JS_TS_EXTS = {".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
-MAX_TEXT_BYTES = 2 * 1024 * 1024
 
 # JS/TS regexes (matched line by line after stripping comments)
 RE_JS_EXPORT_DEFAULT_FN = re.compile(
@@ -151,39 +87,6 @@ RE_RS_ITEM = re.compile(
 RE_RS_IMPL = re.compile(
     r"^(?:unsafe\s+)?impl(?:<[^>]+>)?\s+([^{;]+)"
 )
-
-
-def is_ignored_dir(name: str) -> bool:
-    return name in IGNORED_DIRS or name.endswith(".egg-info")
-
-
-def is_ignored_file(path: Path) -> bool:
-    lower_name = path.name.lower()
-    if lower_name == ".env" or (
-        lower_name.startswith(".env.") and lower_name not in ALLOWED_ENV_FILES
-    ):
-        return True
-    if lower_name in IGNORED_FILENAMES:
-        return True
-    if any(lower_name.endswith(suf) for suf in IGNORED_SUFFIXES):
-        return True
-    if path.suffix.lower() in IGNORED_EXTS:
-        return True
-    return False
-
-
-def read_text_file(path: Path) -> tuple[str, int] | None:
-    """Return (text, raw_byte_size) or None if binary/unreadable/too large."""
-    try:
-        size = path.stat().st_size
-        if size > MAX_TEXT_BYTES:
-            return None
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    if b"\x00" in raw[:4096]:
-        return None
-    return raw.decode("utf-8-sig", errors="replace"), size
 
 
 def extract_python_symbols(source: str) -> list[str]:
@@ -371,62 +274,18 @@ def extract_symbols(path: Path, source: str) -> list[str]:
     return []
 
 
-def parse_exts(ext_arg: str | None) -> set[str] | None:
-    if not ext_arg:
-        return None
-    exts: set[str] = set()
-    for part in ext_arg.split(","):
-        p = part.strip().lower()
-        if not p:
-            continue
-        if not p.startswith("."):
-            p = "." + p
-        exts.add(p)
-    return exts or None
-
-
-def collect_files(root: Path, ext_filter: set[str] | None) -> list[Path]:
-    if root.is_file():
-        if ext_filter and root.suffix.lower() not in ext_filter:
-            return []
-        return [root]
-
-    files: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True):
-        dirnames[:] = sorted(d for d in dirnames if not is_ignored_dir(d))
-        base = Path(dirpath)
-        for fname in sorted(filenames):
-            fpath = base / fname
-            if is_ignored_file(fpath):
-                continue
-            if ext_filter and fpath.suffix.lower() not in ext_filter:
-                continue
-            files.append(fpath)
-    return files
-
-
-def estimate_tokens(char_count: int) -> int:
-    return max(1, (char_count + 3) // 4) if char_count > 0 else 0
-
-
 def collect_changed_files(
-    root: Path, ext_filter: set[str] | None
+    root: Path,
+    ext_filter: set[str] | None,
+    dietignore: DietIgnore,
 ) -> list[Path] | None:
     """Return modified/untracked files via git status, or None if not a git repo."""
     cwd = root.parent if root.is_file() else root
-    top = subprocess.run(
-        ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if top.returncode != 0:
+    git_root = find_git_root(cwd)
+    if git_root is None:
         return None
-    git_root = Path(top.stdout.strip()).resolve()
 
-    rel_scope = "."
-    if root.is_file():
-        rel_scope = root.name
+    rel_scope = root.name if root.is_file() else "."
     proc = subprocess.run(
         ["git", "-C", str(cwd), "status", "--porcelain", "-z", "-uall", "--", rel_scope],
         stdout=subprocess.PIPE,
@@ -435,8 +294,7 @@ def collect_changed_files(
     if proc.returncode != 0:
         return None
 
-    raw = proc.stdout
-    tokens = raw.split(b"\x00")
+    tokens = proc.stdout.split(b"\x00")
     candidates: list[Path] = []
     seen: set[Path] = set()
     i = 0
@@ -447,7 +305,6 @@ def collect_changed_files(
             continue
         status = entry[:2].decode("ascii", errors="replace")
         rel_path = entry[3:].decode("utf-8", errors="replace")
-        # For rename/copy entries in -z mode, the next token is the original path
         if "R" in status or "C" in status:
             i += 1
         if "D" in status:
@@ -465,6 +322,10 @@ def collect_changed_files(
             continue
         if ext_filter and fpath.suffix.lower() not in ext_filter:
             continue
+        if dietignore.matches_file(rel_to_target.as_posix()) or dietignore.matches_file(
+            fpath.relative_to(git_root).as_posix()
+        ):
+            continue
         seen.add(fpath)
         candidates.append(fpath)
 
@@ -477,13 +338,14 @@ def build_map(
     max_files: int,
     max_symbols: int,
     ext_filter: set[str] | None,
+    dietignore: DietIgnore,
     files_override: list[Path] | None = None,
 ) -> tuple[str, int, int, int]:
     """Return (map_text, mapped_files, total_files, raw_chars)."""
     all_files = (
         files_override
         if files_override is not None
-        else collect_files(root, ext_filter)
+        else iter_repo_files(root, ext_filter, dietignore)
     )
     base_dir = root.parent if root.is_file() else root
 
@@ -566,10 +428,11 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.monotonic()
     ext_filter = parse_exts(args.ext)
+    dietignore = load_dietignore(target)
 
     files_override: list[Path] | None = None
     if args.changed:
-        files_override = collect_changed_files(target, ext_filter)
+        files_override = collect_changed_files(target, ext_filter, dietignore)
         if files_override is None:
             print(f"Error: not a git repository: {args.path}", file=sys.stderr)
             return 1
@@ -582,6 +445,7 @@ def main(argv: list[str] | None = None) -> int:
         max(1, args.max_files),
         max(0, args.max_symbols),
         ext_filter,
+        dietignore,
         files_override=files_override,
     )
     elapsed = time.monotonic() - t0

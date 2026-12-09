@@ -1,0 +1,7 @@
+# token-diet ignore patterns (gitignore-style globs)
+# Copy to .dietignore in your repository root.
+
+migrations/
+fixtures/
+*.generated.*
+*.min.*

@@ -1,17 +1,17 @@
 ---
 name: token-diet
-description: Cut input and output token usage 2x-3x while preventing context rot via repo mapping, surgical symbol slicing, quiet execution, minimal diffs, and loop breaking.
+description: Cut input and output token usage 2x-3x while preventing context rot via repo mapping, slim search/diff, surgical slicing, quiet execution, and loop breaking.
 ---
 
 # token-diet
 
 Follow these rules on every coding task:
 
-1. **Map before reading:** On unfamiliar repos, run `scripts/repo_map.py --stats` once (or `--changed` for active diffs) instead of opening multiple files.
-2. **Surgical slices:** Never read whole files >150 lines. Use `scripts/slice.py <file> <symbol>` (or `<start>-<end>`) or `rg` + ±30 lines to read only the target symbol.
+1. **Map before reading:** Run `scripts/repo_map.py --stats` once on unfamiliar repos (or `--changed` for active diffs) instead of opening multiple files.
+2. **Slim search & surgical slices:** Locate targets with `scripts/grep_slim.py` (capped, noise-free) and read only the needed symbol via `scripts/slice.py <file> <symbol>` (never dump whole files >150L).
 3. **Batch independent calls:** Combine parallel reads and searches into a single turn to avoid re-sending conversation history.
 4. **3-line plan before edits:** For non-trivial changes, state a 3-bullet plan (`Files`, `Change`, `Verify`) before touching code.
-5. **Minimal-diff edits:** Never rewrite whole files when a targeted patch works.
+5. **Minimal-diff edits & slim reviews:** Patch only changed lines (never rewrite whole files); review changes via `scripts/diff_slim.py --stats`.
 6. **No redundant comments:** Skip comments or docstrings that merely restate the code or symbol name.
 7. **Quiet execution, no re-reads:** Do not re-read files after editing to double check — verify via `scripts/run_quiet.py -- <cmd>`.
 8. **2-attempt loop breaker:** If the same error persists after 2 fix attempts, STOP, state the root hypothesis in <=3 lines, and ask the user.
@@ -19,6 +19,9 @@ Follow these rules on every coding task:
 
 ## Scripts (relative to this skill directory)
 
-- Map: `python scripts/repo_map.py [--changed] [--max-files 120] [--max-symbols 12] [--ext .py,.ts] [--stats] [path]`
+- Map: `python scripts/repo_map.py [--changed] [--ext .py,.ts] [--stats] [path]`
+- Search: `python scripts/grep_slim.py <pattern> [path] [--max-per-file 5] [--max-total 40]`
 - Slice: `python scripts/slice.py <file> <symbol_name | start-end>`
+- Diff: `python scripts/diff_slim.py [--staged] [--context 1] [--max-file-lines 80] [--stats]`
 - Quiet run: `python scripts/run_quiet.py [--tail 35] -- <command...>`
+- Budget: `python scripts/budget.py <path | -> [--top 10]`

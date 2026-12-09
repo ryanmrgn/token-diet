@@ -2,7 +2,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SKILL_FILES=("SKILL.md" "scripts/repo_map.py" "scripts/slice.py" "scripts/run_quiet.py")
+SKILL_FILES=(
+  "SKILL.md"
+  "scripts/_diet_common.py"
+  "scripts/repo_map.py"
+  "scripts/slice.py"
+  "scripts/run_quiet.py"
+  "scripts/diff_slim.py"
+  "scripts/grep_slim.py"
+  "scripts/budget.py"
+)
 COMMAND_NAMES=("lean" "map" "handoff")
 
 TARGET=""
@@ -85,7 +94,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ $INTERACTIVE -eq 1 ]]; then
-  echo "token-diet v1.1.0 installer"
+  echo "token-diet v1.2.0 installer"
   echo "Select target: [1] claude  [2] antigravity  [3] cursor  [4] all (default: 4)"
   read -r -p "Target: " t_choice
   case "$(lower "$t_choice")" in
