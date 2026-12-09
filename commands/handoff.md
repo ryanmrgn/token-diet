@@ -1,15 +1,19 @@
 ---
 name: handoff
-description: Generate a <=15-line handoff brief to continue work in a fresh chat.
+description: Generate a compact handoff brief using scripts/handoff.py plus 3 agent summary lines.
 argument-hint: "[focus]"
 ---
 
-Summarize the current session into a copy-ready handoff brief strictly `<= 15` lines total (including headings). Omit narration, history, and tool output. Use this exact structure:
+1. Run `token-diet`'s `scripts/handoff.py` on the current repository and print its output verbatim:
+
+```
+python "<token-diet-skill-dir>/scripts/handoff.py" .
+```
+
+2. Immediately below that output, append ONLY these 3 ultra-short lines (no narration, no extra sections):
 
 - **Goal:** <1 line>
-- **Completed:** <comma-separated facts or <=3 terse bullets>
-- **Modified Files:** <file paths only, or "None">
-- **Open Issue:** <current blocker/failing test with exact error, or "None">
+- **Open Issue:** <exact blocker/failing error, or None>
 - **Exact Next Step:** <single concrete action/command to run first in the new chat>
 
 Optional focus: $ARGUMENTS

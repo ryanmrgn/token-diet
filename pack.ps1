@@ -1,12 +1,12 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Build a clean release archive at ..\token-diet-v1.2.0.zip.
+  Build a clean release archive at ..\token-diet-v1.3.0.zip.
 #>
 
 $ErrorActionPreference = 'Stop'
 
-$Version = '1.2.0'
+$Version = '1.3.0'
 $PackageName = 'token-diet'
 $SourceDir = (Resolve-Path -LiteralPath $PSScriptRoot).Path
 $ParentDir = Split-Path -Parent $SourceDir

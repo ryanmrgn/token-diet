@@ -17,10 +17,12 @@ $SkillFiles = @(
     'scripts\_diet_common.py',
     'scripts\repo_map.py',
     'scripts\slice.py',
+    'scripts\deps.py',
     'scripts\run_quiet.py',
     'scripts\diff_slim.py',
     'scripts\grep_slim.py',
-    'scripts\budget.py'
+    'scripts\budget.py',
+    'scripts\handoff.py'
 )
 $CommandNames = @('lean', 'map', 'handoff')
 
@@ -102,7 +104,7 @@ while ($i -lt $args.Count) {
 }
 
 if ($Interactive) {
-    Write-Host "token-diet v1.2.0 installer"
+    Write-Host "token-diet v1.3.0 installer"
     Write-Host "Select target: [1] claude  [2] antigravity  [3] cursor  [4] all (default: 4)"
     $tChoice = Read-Host "Target"
     switch ($tChoice.Trim().ToLowerInvariant()) {

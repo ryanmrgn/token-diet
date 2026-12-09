@@ -1,6 +1,6 @@
-# token-diet (v1.2.0)
+# token-diet (v1.3.0)
 
-Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Cursor. Reduces input and output token consumption by 2x-3x while limiting context rot from full-file dumps, noisy diffs, unbounded grep output, verbose test logs, and repetitive retry loops.
+Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Cursor. Reduces input and output token consumption by 2x-3x while limiting context rot from full-file dumps, noisy diffs, unbounded grep output, cascade error spam, and repetitive retry loops.
 
 ![token-diet benchmark](assets/benchmark-preview.svg)
 
@@ -8,10 +8,10 @@ Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Curs
 
 1. **Map before reading (`scripts/repo_map.py`)**: Replaces exploratory multi-file reads with a single architectural index containing relative paths, line counts, and top-level symbol locations (or `--changed` for active git diffs).
 2. **Noise-free search & surgical slices (`scripts/grep_slim.py`, `scripts/slice.py`)**: Caps regex matches per file and total, then extracts one exact function, class, method, interface, component, or line range instead of dumping whole files >150 lines.
-3. **Slim diffs (`scripts/diff_slim.py`)**: Strips lockfiles, binaries, minified assets, and `.dietignore` paths from git diffs while truncating oversized single-file diffs to a 1-line summary.
-4. **Quiet execution, no post-edit re-reads (`scripts/run_quiet.py`)**: Compresses passing test, build, and lint runs to one line, trims failing runs to the relevant tail with ANSI noise removed, and avoids re-reading edited files just to double check.
-5. **Token budgeting (`scripts/budget.py`)**: Estimates tokens (~4 chars/token) for files, directories, or piped stdin before loading heavy files into context.
-6. **Batched turns, 3-line plans, minimal diffs, 2-attempt loop breaker**: Prevents wasted turns, full-file rewrites, and blind retry loops.
+3. **Blast-radius checks (`scripts/deps.py`)**: Shows what a target file imports and every local file that imports it before editing shared modules or types.
+4. **Slim diffs (`scripts/diff_slim.py`)**: Strips lockfiles, binaries, minified assets, and `.dietignore` paths from git diffs while truncating oversized single-file diffs to a 1-line summary.
+5. **Quiet dedup execution (`scripts/run_quiet.py`)**: Compresses passing runs to one line; on failure, deduplicates cascade errors (`(xN similar)`) and preserves both the root error head (`--head 15`) and final summary tail (`--tail 20`).
+6. **Token budgeting & deterministic handoffs (`scripts/budget.py`, `scripts/handoff.py`)**: Estimates tokens before loading heavy files and offloads git state collection for `/handoff` from the LLM to Python.
 7. **Compact skill footprint**: `SKILL.md` stays strictly under 50 lines.
 
 ## Real-World Benchmark
@@ -79,13 +79,13 @@ Both PowerShell flags (`-Target`, `-Scope`, `-ProjectDir`, `-DryRun`, `-Uninstal
 
 ## Slash Commands
 
-- `/lean [task]` -- Enforces strict `token-diet` rules (`repo_map.py`, `grep_slim.py`, `slice.py`, `diff_slim.py`, `run_quiet.py`, 3-line plan, minimal diffs, 2-attempt loop breaker) for the current task.
+- `/lean [task]` -- Enforces strict `token-diet` rules (`repo_map.py`, `grep_slim.py`, `slice.py`, `deps.py`, `diff_slim.py`, `run_quiet.py`, 3-line plan, minimal diffs, 2-attempt loop breaker) for the current task.
 - `/map [path]` -- Runs `scripts/repo_map.py --stats` on `[path]` (default `.`) and outputs the compact map.
-- `/handoff [focus]` -- Produces a <=15-line handoff summary (`Goal`, `Completed`, `Modified Files`, `Open Issue`, `Exact Next Step`) for starting a fresh chat with minimal context.
+- `/handoff [focus]` -- Runs `scripts/handoff.py` for deterministic git state, then appends only `Goal`, `Open Issue`, and `Exact Next Step` for starting a fresh chat.
 
 ## `.dietignore`
 
-Drop a `.dietignore` file in your repository root (or target directory) using gitignore-style glob patterns (`#` comments and blank lines ignored). It is automatically applied by `repo_map.py`, `diff_slim.py`, `grep_slim.py`, and `budget.py`.
+Drop a `.dietignore` file in your repository root (or target directory) using gitignore-style glob patterns (`#` comments and blank lines ignored). It is automatically applied by `repo_map.py`, `deps.py`, `diff_slim.py`, `grep_slim.py`, and `budget.py`.
 
 See [.dietignore.example](.dietignore.example):
 
@@ -121,7 +121,27 @@ python scripts/slice.py web/App.tsx App
 python scripts/slice.py src/auth/service.py 40-85
 ```
 
-### 3. `scripts/diff_slim.py`
+### 3. `scripts/deps.py`
+
+Analyzes blast radius for a target file: lists local files it imports (`imports`) and local files that import it (`imported_by`). Supports Python (`ast` relative and local imports) and JS/TS/JSX/TSX (`import`/`export from`/`require`/`import()`, relative paths and `@/` -> `src/` aliases).
+
+```bash
+python scripts/deps.py backend/app/pricing.py [repo_root]
+```
+
+Example output:
+
+```text
+target: backend/app/pricing.py
+imports (2):
+backend/app/forwarders.py
+backend/app/models.py
+imported_by (2):
+backend/app/routers/lists.py
+backend/app/routers/products.py
+```
+
+### 4. `scripts/diff_slim.py`
 
 Produces a compact unified diff (`-U1` default), skipping lockfiles, binaries, minified assets, and `.dietignore` matches. Any single file exceeding `--max-file-lines` collapses to `<file>: +X/-Y lines (truncated; use slice.py to inspect)`.
 
@@ -129,7 +149,7 @@ Produces a compact unified diff (`-U1` default), skipping lockfiles, binaries, m
 python scripts/diff_slim.py [path] [--staged] [--ref HEAD] [--context 1] [--max-file-lines 80] [--stats]
 ```
 
-### 4. `scripts/grep_slim.py`
+### 5. `scripts/grep_slim.py`
 
 Pure-Python regex search (no external `rg` required) with per-file and total caps, 120-char line trimming, auto-ignores, and `.dietignore` filtering.
 
@@ -137,7 +157,7 @@ Pure-Python regex search (no external `rg` required) with per-file and total cap
 python scripts/grep_slim.py <pattern> [path] [--max-per-file 5] [--max-total 40] [--ignore-case] [--ext .py,.ts]
 ```
 
-### 5. `scripts/budget.py`
+### 6. `scripts/budget.py`
 
 Estimates token counts (~4 chars/token) for a single file (flags `> 2000 tok` with `heavy — use slice.py`), a directory (total + top `--top` heaviest files), or piped stdin (`-`).
 
@@ -147,18 +167,26 @@ python scripts/budget.py . --top 10
 python scripts/repo_map.py . | python scripts/budget.py -
 ```
 
-### 6. `scripts/run_quiet.py`
+### 7. `scripts/run_quiet.py`
 
-Wraps shell commands so passing runs emit one line (`OK (exit 0, <N> lines suppressed, <X.X>s)`) and failing runs emit an ANSI-stripped, bounded tail while returning the exact exit code.
+Wraps shell commands so passing runs emit one line (`OK (exit 0, <N> lines suppressed, <X.X>s)`). On non-zero exit, strips ANSI codes and blank lines, collapses repeated/cascade error lines into `<line> (x<N> similar)`, and preserves both the root error head (`--head 15`) and final summary tail (`--tail 20`) while returning the exact exit code.
 
 ```bash
-python scripts/run_quiet.py [--tail 35] -- pytest -q
+python scripts/run_quiet.py [--head 15] [--tail 20] -- pytest -q
 python scripts/run_quiet.py "go test ./..."
+```
+
+### 8. `scripts/handoff.py`
+
+Prints a <=12-line deterministic git state block (branch, dirty count, compact diffstat, last 3 commits, and up to 15 `git status --short` entries) for `/handoff`.
+
+```bash
+python scripts/handoff.py [repo_root]
 ```
 
 ## Packaging
 
-Build a clean release archive at `..\token-diet-v1.2.0.zip` (excluding `__pycache__`, `*.pyc`, `.git`, `.DS_Store`, and `*.zip`):
+Build a clean release archive at `..\token-diet-v1.3.0.zip` (excluding `__pycache__`, `*.pyc`, `.git`, `.DS_Store`, and `*.zip`):
 
 ```powershell
 .\pack.ps1
