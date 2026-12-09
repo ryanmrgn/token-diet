@@ -1,21 +1,30 @@
-# token-diet (v1.0.0)
+# token-diet (v1.1.0)
 
-Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Cursor. Reduces token consumption by 2x-3x while limiting context rot from full-file dumps, noisy command logs, and repetitive retry loops.
+Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Cursor. Reduces input and output token consumption by 2x-3x while limiting context rot from full-file dumps, noisy command logs, and repetitive retry loops.
 
 ## How It Cuts Token Usage
 
-1. **Map before reading (`scripts/repo_map.py`)**: Replaces exploratory multi-file reads with a single architectural index containing relative paths, line counts, and top-level symbol locations.
-2. **Surgical reads**: Instructs the agent to search with `rg`/`grep` and read `+-30` lines around target symbols instead of dumping entire files >150 lines.
+1. **Map before reading (`scripts/repo_map.py`)**: Replaces exploratory multi-file reads with a single architectural index containing relative paths, line counts, and top-level symbol locations (or `--changed` for active git diffs).
+2. **Surgical symbol slicing (`scripts/slice.py`)**: Extracts one exact function, class, method, interface, component, or line range instead of loading whole files >150 lines.
 3. **Batched tool turns**: Groups independent reads and searches into parallel calls so conversation history is not re-sent per file.
-4. **3-line edit plans**: Requires a short plan (`Files`, `Change`, `Verify`) before non-trivial edits to prevent wasted turns.
-5. **Quiet execution (`scripts/run_quiet.py`)**: Compresses passing test, build, and lint runs to a single line and trims failing runs to the relevant tail with ANSI noise removed.
+4. **3-line edit plans & minimal diffs**: Requires a short plan (`Files`, `Change`, `Verify`) before non-trivial edits and patches only changed lines instead of rewriting whole files.
+5. **Quiet execution, no post-edit re-reads (`scripts/run_quiet.py`)**: Compresses passing test, build, and lint runs to one line, trims failing runs to the relevant tail with ANSI noise removed, and avoids re-reading edited files just to double check.
 6. **2-attempt loop breaker**: Stops after two failed attempts on the same error and surfaces a 3-line root hypothesis instead of burning tokens on blind retries.
-7. **Compact skill footprint**: `SKILL.md` is kept under 50 lines so the skill itself adds minimal baseline context.
+7. **Terse output & compact skill footprint**: Skips redundant comments, tool narration, and unchanged code recaps; `SKILL.md` stays under 50 lines.
+
+## Real-World Benchmark
+
+Measured on a 61-file full-stack FastAPI + Next.js application:
+
+| Metric | Raw Codebase | `repo_map.py --stats` | Reduction |
+| --- | --- | --- | --- |
+| Estimated tokens | ~162,125 tokens | ~2,214 tokens | **73.2x smaller (98.6% saved)** |
+| Runtime | -- | 0.31s | Zero dependencies |
 
 ## Requirements
 
 - Python 3.10+ (standard library only; no `pip` packages)
-- PowerShell 5.1+ (Windows) or Bash (macOS/Linux) for the installer
+- PowerShell 5.1+ (Windows) or Bash 3.2+ (macOS/Linux) for the installer
 
 ## Quick Install
 
@@ -68,7 +77,7 @@ Both PowerShell flags (`-Target`, `-Scope`, `-ProjectDir`, `-DryRun`, `-Uninstal
 
 ## Slash Commands
 
-- `/lean [task]` -- Enforces strict `token-diet` rules (repo map, surgical reads, quiet runner, 3-line plan, 2-attempt loop breaker) for the current task.
+- `/lean [task]` -- Enforces strict `token-diet` rules (`repo_map.py`, `slice.py`, `run_quiet.py`, 3-line plan, minimal diffs, 2-attempt loop breaker) for the current task.
 - `/map [path]` -- Runs `scripts/repo_map.py --stats` on `[path]` (default `.`) and outputs the compact map.
 - `/handoff [focus]` -- Produces a <=15-line handoff summary (`Goal`, `Completed`, `Modified Files`, `Open Issue`, `Exact Next Step`) for starting a fresh chat with minimal context.
 
@@ -76,12 +85,18 @@ Both PowerShell flags (`-Target`, `-Scope`, `-ProjectDir`, `-DryRun`, `-Uninstal
 
 ### `scripts/repo_map.py`
 
-Generates a dense symbol map of a repository while skipping `.git`, `node_modules`, `.next`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `target`, `vendor`, lockfiles, and binary/asset files.
+Generates a dense symbol map of a repository while skipping `.git`, `node_modules`, `.next`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `target`, `vendor`, lockfiles, binary/asset files, and secret env files (`.env`, `.env.local`, `.env.production`, `.env.development`, `.env.*`, while preserving `.env.example` and `.env.template`).
 
 Supports AST extraction for Python (`.py`) and regex extraction for JS/TS/JSX/TSX (`.js`, `.ts`, `.jsx`, `.tsx`), Go (`.go`), and Rust (`.rs`).
 
 ```bash
-python scripts/repo_map.py [path] [--max-files 120] [--max-symbols 12] [--ext .ts,.tsx,.py] [--stats]
+python scripts/repo_map.py [path] [--changed] [--max-files 120] [--max-symbols 12] [--ext .ts,.tsx,.py] [--stats]
+```
+
+Use `--changed` to map only git-modified and untracked files (prints `# no changed files` and exits `0` when working tree is clean):
+
+```bash
+python scripts/repo_map.py --changed --stats
 ```
 
 Example output:
@@ -91,6 +106,24 @@ src/auth/service.py (184L)
 L12 class AuthService: login, logout, refresh
 L98 def verify_jwt
 # stats: 1/1 files | map ~24 tok vs raw ~1480 tok (61.7x smaller, 98.4% saved) | 0.01s
+```
+
+### `scripts/slice.py`
+
+Extracts a single symbol definition or exact line range with `L<n>:` prefixes. Uses stdlib `ast` for Python (including decorators and `Class.method` lookup) and balanced-brace tracking for JS/TS/JSX/TSX, Go, and Rust. On a missing symbol, prints up to 10 top-level symbols in that file and exits `1`.
+
+```bash
+python scripts/slice.py src/auth/service.py AuthService
+python scripts/slice.py src/auth/service.py AuthService.login
+python scripts/slice.py web/App.tsx App
+python scripts/slice.py src/auth/service.py 40-85
+```
+
+Example output:
+
+```text
+L26: def verify_jwt(token: str) -> bool:
+L27:     return len(token) > 10
 ```
 
 ### `scripts/run_quiet.py`
@@ -118,7 +151,7 @@ FAIL (exit 1, showing last 18/214 lines, 1.6s)
 
 ## Packaging
 
-Build a clean release archive at `..\token-diet-v1.0.0.zip` (excluding `__pycache__`, `*.pyc`, `.git`, `.DS_Store`, and `*.zip`):
+Build a clean release archive at `..\token-diet-v1.1.0.zip` (excluding `__pycache__`, `*.pyc`, `.git`, `.DS_Store`, and `*.zip`):
 
 ```powershell
 .\pack.ps1

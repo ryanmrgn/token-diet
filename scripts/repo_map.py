@@ -7,6 +7,7 @@ import argparse
 import ast
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -63,6 +64,11 @@ IGNORED_FILENAMES = {
     "npm-shrinkwrap.json",
     ".ds_store",
     "thumbs.db",
+}
+
+ALLOWED_ENV_FILES = {
+    ".env.example",
+    ".env.template",
 }
 
 IGNORED_EXTS = {
@@ -153,6 +159,10 @@ def is_ignored_dir(name: str) -> bool:
 
 def is_ignored_file(path: Path) -> bool:
     lower_name = path.name.lower()
+    if lower_name == ".env" or (
+        lower_name.startswith(".env.") and lower_name not in ALLOWED_ENV_FILES
+    ):
+        return True
     if lower_name in IGNORED_FILENAMES:
         return True
     if any(lower_name.endswith(suf) for suf in IGNORED_SUFFIXES):
@@ -399,14 +409,82 @@ def estimate_tokens(char_count: int) -> int:
     return max(1, (char_count + 3) // 4) if char_count > 0 else 0
 
 
+def collect_changed_files(
+    root: Path, ext_filter: set[str] | None
+) -> list[Path] | None:
+    """Return modified/untracked files via git status, or None if not a git repo."""
+    cwd = root.parent if root.is_file() else root
+    top = subprocess.run(
+        ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if top.returncode != 0:
+        return None
+    git_root = Path(top.stdout.strip()).resolve()
+
+    rel_scope = "."
+    if root.is_file():
+        rel_scope = root.name
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), "status", "--porcelain", "-z", "-uall", "--", rel_scope],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.returncode != 0:
+        return None
+
+    raw = proc.stdout
+    tokens = raw.split(b"\x00")
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        status = entry[:2].decode("ascii", errors="replace")
+        rel_path = entry[3:].decode("utf-8", errors="replace")
+        # For rename/copy entries in -z mode, the next token is the original path
+        if "R" in status or "C" in status:
+            i += 1
+        if "D" in status:
+            continue
+        fpath = (git_root / rel_path).resolve()
+        if fpath in seen or not fpath.is_file():
+            continue
+        try:
+            rel_to_target = fpath.relative_to(cwd)
+        except ValueError:
+            continue
+        if any(is_ignored_dir(part) for part in rel_to_target.parts[:-1]):
+            continue
+        if is_ignored_file(fpath):
+            continue
+        if ext_filter and fpath.suffix.lower() not in ext_filter:
+            continue
+        seen.add(fpath)
+        candidates.append(fpath)
+
+    candidates.sort(key=lambda p: p.relative_to(cwd).as_posix())
+    return candidates
+
+
 def build_map(
     root: Path,
     max_files: int,
     max_symbols: int,
     ext_filter: set[str] | None,
+    files_override: list[Path] | None = None,
 ) -> tuple[str, int, int, int]:
     """Return (map_text, mapped_files, total_files, raw_chars)."""
-    all_files = collect_files(root, ext_filter)
+    all_files = (
+        files_override
+        if files_override is not None
+        else collect_files(root, ext_filter)
+    )
     base_dir = root.parent if root.is_file() else root
 
     out_lines: list[str] = []
@@ -474,6 +552,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Print file count and estimated token savings vs raw repo",
     )
+    parser.add_argument(
+        "--changed",
+        action="store_true",
+        help="Map only git-modified and untracked files",
+    )
 
     args = parser.parse_args(argv)
     target = Path(args.path).resolve()
@@ -483,11 +566,23 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.monotonic()
     ext_filter = parse_exts(args.ext)
+
+    files_override: list[Path] | None = None
+    if args.changed:
+        files_override = collect_changed_files(target, ext_filter)
+        if files_override is None:
+            print(f"Error: not a git repository: {args.path}", file=sys.stderr)
+            return 1
+        if not files_override:
+            print("# no changed files")
+            return 0
+
     map_text, mapped_files, total_files, raw_chars = build_map(
         target,
         max(1, args.max_files),
         max(0, args.max_symbols),
         ext_filter,
+        files_override=files_override,
     )
     elapsed = time.monotonic() - t0
 
