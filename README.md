@@ -2,6 +2,8 @@
 
 Zero-dependency skill and CLI toolkit for Claude Code, Antigravity CLI, and Cursor. Reduces input and output token consumption by 2x-3x while limiting context rot from full-file dumps, noisy diffs, unbounded grep output, verbose test logs, and repetitive retry loops.
 
+![token-diet benchmark](assets/benchmark-preview.svg)
+
 ## How It Cuts Token Usage
 
 1. **Map before reading (`scripts/repo_map.py`)**: Replaces exploratory multi-file reads with a single architectural index containing relative paths, line counts, and top-level symbol locations (or `--changed` for active git diffs).
